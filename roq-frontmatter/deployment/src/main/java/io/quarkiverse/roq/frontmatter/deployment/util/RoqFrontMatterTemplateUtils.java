@@ -7,6 +7,7 @@ import static io.quarkiverse.tools.stringpaths.StringPaths.toUnixPath;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -21,7 +22,8 @@ import io.vertx.core.json.JsonObject;
 
 public final class RoqFrontMatterTemplateUtils {
 
-    private static final WrapperFilter ESCAPE_FILTER = new WrapperFilter("{|", "|}");
+    // Extra pipes so that a literal "{|" or "|}" (or a few pipes in a row) in the content can't end the escape early
+    private static final WrapperFilter ESCAPE_FILTER = new WrapperFilter("{||||||", "||||||}");
     private static final Pattern COMPLETE_HTML_PATTERN = Pattern.compile("^\\s*(?:<!--.*?-->\\s*)*(<!doctype|<html)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
@@ -129,7 +131,7 @@ public final class RoqFrontMatterTemplateUtils {
     public record TransformedContent(String generatedTemplate) {
     }
 
-    static WrapperFilter getEscapeFilter(boolean escaped) {
+    public static WrapperFilter getEscapeFilter(boolean escaped) {
         if (!escaped) {
             return WrapperFilter.EMPTY;
         }
@@ -148,9 +150,10 @@ public final class RoqFrontMatterTemplateUtils {
      */
     public static TransformedContent applyContentTransforms(String content, boolean escaped,
             RoqFrontMatterQuteMarkupBuildItem markup, String layoutId, boolean isPage) {
+        Objects.requireNonNull(content, "content must not be null"); // This should never happen :)
         WrapperFilter escapeFilter = getEscapeFilter(escaped);
         WrapperFilter includeFilter = getIncludeFilter(layoutId, isPage);
-        String escapedContent = escapeFilter.apply(content);
+        String escapedContent = content.isEmpty() ? content : escapeFilter.apply(content);
         String contentWithMarkup = markup != null ? markup.toWrapperFilter().apply(escapedContent) : escapedContent;
         String generatedTemplate = includeFilter.apply(contentWithMarkup);
         return new TransformedContent(generatedTemplate);

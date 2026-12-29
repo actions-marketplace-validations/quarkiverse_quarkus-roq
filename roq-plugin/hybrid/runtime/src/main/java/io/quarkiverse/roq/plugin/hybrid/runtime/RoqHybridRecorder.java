@@ -3,10 +3,9 @@ package io.quarkiverse.roq.plugin.hybrid.runtime;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 import io.quarkiverse.roq.frontmatter.runtime.config.RoqSiteConfig;
-import io.quarkiverse.roq.frontmatter.runtime.model.Page;
+import io.quarkus.runtime.RuntimeValue;
 import io.quarkus.runtime.annotations.Recorder;
 import io.quarkus.vertx.http.runtime.VertxHttpBuildTimeConfig;
 import io.vertx.core.Handler;
@@ -43,10 +42,10 @@ public class RoqHybridRecorder {
         return new RoqHybridHandler(cacheManager, siteConfig, compressMediaTypes, cachingEnabled);
     }
 
-    public void startupCache(Map<String, Supplier<? extends Page>> pages) {
+    public void startupCache(RuntimeValue<Map<String, String>> pageIdsByPath) {
         if (io.quarkus.runtime.LaunchMode.current().isDevOrTest() && !config.cacheInDevMode()) {
             return;
         }
-        new RoqHybridStartup(pages, siteConfig).cacheStartupPages();
+        new RoqHybridStartup(pageIdsByPath.getValue(), siteConfig).cacheStartupPages();
     }
 }

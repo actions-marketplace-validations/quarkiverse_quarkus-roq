@@ -59,6 +59,14 @@ public class RoqFrontMatterBasicTest {
     }
 
     @Test
+    @DisplayName("Post renders article:published_time as ISO 8601")
+    public void testPublishedTime() {
+        RestAssured.when().get("/the-posts/new-post").then().statusCode(200).log().ifValidationFails()
+                .body(containsString(
+                        "<meta property=\"article:published_time\" content=\"2024-10-09T00:00:00Z\" />"));
+    }
+
+    @Test
     @DisplayName("Post renders date format extensions")
     public void testDateFormats() {
         RestAssured.when().get("/the-posts/new-post").then().statusCode(200).log().ifValidationFails()
@@ -160,6 +168,19 @@ public class RoqFrontMatterBasicTest {
         assertTrue(body.contains("New post with html"), "Should contain full rendered content");
         assertTrue(body.contains("This is a new post."), "Should contain post paragraph");
         assertTrue(body.contains("Keep reading"), "Should contain keep reading link");
+    }
+
+    @Test
+    @DisplayName("RSS full mode resolves relative URLs in the content against the post URL")
+    public void testRssFullAbsoluteUrls() {
+        String body = RestAssured.when().get("/rss-full.xml").then().statusCode(200).log().ifValidationFails()
+                .extract().body().asString();
+        // No site.url is configured here, so post URLs (and the resolved URLs) are paths from the site root
+        assertTrue(body.contains("<img src=\"/the-posts/some-post/diagram.png\" alt=\"Diagram\">"),
+                "Relative image should be resolved against the post URL");
+        assertTrue(body.contains("<a href=\"/the-posts/new-post\">a newer post</a>"),
+                "Root-relative link should be kept");
+        assertFalse(body.contains("src=\"diagram.png\""), "No relative image URL should be left");
     }
 
     @Test

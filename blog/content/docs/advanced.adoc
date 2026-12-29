@@ -127,6 +127,21 @@ And here the footer
 
 Now, everywhere `layout: main` is used (even in the theme), your override will be used.
 
+[#html-body-classes]
+==== HTML/Body classes
+
+`roq-base/default`'s `<html>` and `<body>` tags each accept an optional CSS class from FrontMatter, so a layout extending it (`layout: roq-base/default`) doesn't need to redefine the whole document just to add its own classes:
+
+[source,yaml]
+----
+html-class: bg-slate-100 dark:bg-slate-900
+body-class: font-sans
+----
+
+These keys can be set on a page, or on a layout (e.g. a theme's own `default.html`) to apply a default class to every page using it; a page's own value replaces the layout's, like any other FrontMatter key. When neither is set, no `class` attribute is rendered at all.
+
+TIP: The camelCase `htmlClass`/`bodyClass` keys are deprecated. They still work: each template's FrontMatter is normalized before the layout chain is merged, so an old key is read as its hyphenated counterpart and a build warning points at the file to fix. If a file sets both, the hyphenated key wins and the deprecated one is ignored.
+
 ==== How it Works Internally
 
 Roq handles theme layouts in two layers:
@@ -225,7 +240,81 @@ You need to create an application.properties:
 ----
 site.theme=roq-default // <1>
 ----
-<1> This allows site referencing the theme to default to this theme.
+<1> This allows a site referencing the theme to default to this theme (theme inheritance).
+
+[#theme-alongside-site]
+=== Developing a theme alongside your site
+
+==== Resources pattern
+
+When a site already has its own look and other sites should reuse it, you can share a theme without creating an independent project or second repository.
+The theme sources should live in a `theme/` directory which the site adds to its resources: dev mode needs no pre-build, and theme templates and styles hot-reload like the rest of the site.
+A separate `theme/pom.xml` packages the same sources as a jar for other sites.
+
+[source]
+----
+my-site/
+├── pom.xml                            // <1>
+├── content/, templates/, web/...      // the site, unchanged
+└── theme/
+    ├── pom.xml                        // <2>
+    └── src/main/resources/
+        ├── META-INF/beans.xml         // <3>
+        ├── application.properties     // <4>
+        ├── templates/
+        │   ├── .qute                  // <5>
+        │   ├── partials/my-theme/
+        │   └── theme-layouts/my-theme/
+        └── web/app/                   // <6>
+----
+<1> The site adds the theme sources to its resources (see below).
+<2> Packages the theme as a jar for other sites. It is not a module of the site build.
+<3> An empty `beans.xml` makes the jar an application archive. Without it, the jar's templates and web assets are ignored (theme layouts are reported as not found, styles are silently missing).
+<4> `site.theme=my-theme`, so sites using the jar default to this theme.
+<5> Only needed if the theme templates use the <<Alternative expression syntax>>: `quarkus.qute.alt-expr-syntax` only applies to the site's own templates, a jar enables it with `alt-expr-syntax=true` in `templates/.qute`.
+<6> Files in `web/app/` join the site's `app` bundle: a non-partial file (e.g. `my-theme.scss`) is included automatically, and partials (`_name.scss`) can be used from the site's own styles (e.g. `@use "includes/name"` for `web/app/includes/_name.scss`).
+
+Add the theme sources to the site's resources, keeping out the files that only make sense in the packaged jar:
+
+.pom.xml
+[source,xml]
+----
+<build>
+    <resources>
+        <resource>
+            <directory>src/main/resources</directory>
+        </resource>
+        <resource>
+            <directory>theme/src/main/resources</directory>
+            <excludes>
+                <exclude>META-INF/**</exclude> <!--1-->
+                <exclude>application.properties</exclude> <!--2-->
+            </excludes>
+        </resource>
+    </resources>
+</build>
+----
+<1> Would clash with the site's own `META-INF` files.
+<2> Would clash with the site's own `application.properties`. Set `site.theme=my-theme` in the site configuration instead.
+
+TIP: Since the site uses the theme sources directly, it never exercises the packaged jar. It is a good idea to add a CI job which builds a minimal site depending on the jar, so packaging mistakes (a missing `beans.xml` or `.qute`) are caught before other sites hit them.
+
+==== Multi-module pattern
+
+The theme can also be a module of a multi-module build, next to the site module. In that case, run dev mode from the aggregator directory; changes to the theme module, including new partials, are picked up on reload. Note that in this case, the site content must then live in the site module directory.
+
+[#theme-alongside-site]
+=== Developing a theme alongside your site
+
+[#roq-theme-init]
+==== Scaffolding a theme with `roq theme init`
+
+[source,shell]
+----
+roq theme init my-theme
+----
+
+When run in an existing Roq site, the theme is added to the site. Elsewhere, a new preview site is created for the theme, with starter layouts.
 
 [#links]
 == Links & Urls
@@ -530,6 +619,31 @@ public record HeroMap(Map<String, Hero> map) {
 | Maps each file to a map entry (filename as key)
 |===
 
+=== Writing data back to files
+
+`DataMappingWriter` is the reverse of `@DataMapping`: it writes a typed data object back to the file it was loaded from. It updates the existing file rather than regenerating it:
+
+* YAML comments, key order and string quoting are kept (the layout is normalized, e.g. blank lines may be dropped)
+* JSON key order is kept (it is always pretty-printed)
+* values that didn't change are left as they were
+* keys the Java type doesn't bind (when `quarkus.roq.jackson.fail-on-unknown-properties=false`) are kept
+
+[source,java]
+----
+@Inject
+DataMappingWriter writer;
+
+@Inject
+Mountain mountain;
+
+void rename() {
+    writer.save(new Mountain("New name", mountain.elevation())); // <1>
+}
+----
+<1> Saves to `data/mountain.yml` (or `.json`), using the source file recorded at build time
+
+Only `OBJECT_FILE` and `ARRAY_FILE` mappings can be saved. Directory mappings (`ARRAY_DIR` and `OBJECT_DIR`) are not supported, and calling `save` on one throws an `UnsupportedOperationException`. In dev mode, saving triggers a live reload. Saving needs the source file to be a local project file (data from classpath resources, e.g. in a theme or under `src/main/resources`, can't be saved) which still exists; when that's not the case (e.g. in prod), use `writer.save(data, path)` to write to an explicit file, or `DataSerializer.write(data, originalContent, format)` to get the updated content without touching any file.
+
 === Collections from data
 
 While plain xref:basics.adoc#_data[data files] let you display a list of items in an existing page, a data collection goes further: it generates a dedicated page for each entry in the data, rendered with a specified layout.
@@ -673,13 +787,18 @@ public class RoqSiteTest {
 }
 ----
 
+Each `@RoqAndRoll` class regenerates the whole site, so it's best to have a small number, usually one.
 The RestAssured port will automatically use the Roq static test server, running on port 8082 by default.
 
 TIP: The Roq test server port could be modified by an annotation parameter like this `@RoqAndRoll(port=9090)`.
 
+To test pages against small hand-written data instead of your real data files, replace the data bean with a CDI alternative on a `@TestProfile`. See https://docs.quarkiverse.io/quarkus-roq/dev/quarkus-roq-data.html#testing-with-fixture-data[Testing with fixture data,window=_blank] in the Quarkus documentation.
+This works with `@RoqAndRoll` too, but a class with its own profile adds an application restart plus a full site generation, so use it sparingly.
+
 === Using standard Quarkus test
 
-It's possible to use the standard Quarkus test support (https://quarkus.io/guides/getting-started-testing[Testing Your Application]) to check the content, but then pages will be rendered dynamically on demand at runtime:
+It's possible to use the standard Quarkus test support (https://quarkus.io/guides/getting-started-testing[Testing Your Application]) to check the content, but then pages will be rendered dynamically on demand at runtime.
+This means only pages directly visited by a test will be rendered, and rendering problems in other pages could go unnoticed:
 
 .src/test/java/QuteWebSiteTest.java
 [source,java]
@@ -700,6 +819,10 @@ public class QuteWebSiteTest {
 ----
 
 In this case the RestAssured port will automatically use the Quarkus dynamic test server, running on port 8081 by default.
+
+`@QuarkusTest` tests will be quick to run, and are well suited for unit-test style validation of single pages.
+
+To run these tests against fixture data, see https://docs.quarkiverse.io/quarkus-roq/dev/quarkus-roq-data.html#testing-with-fixture-data[Testing with fixture data,window=_blank].
 
 == Roq CLI
 
@@ -789,6 +912,10 @@ Extension prefixes:
 | `<group:artifact>`
 | Full GAV coordinate
 |===
+
+=== `roq theme init`
+
+Scaffold a theme packaged as a jar for other sites. See <<roq-theme-init>>.
 
 === Other commands
 
@@ -919,7 +1046,7 @@ $ roq update
 
 This will update the Quarkus version and extensions (including Roq) and make sure they are compatible together.
 
-The releases and migration info can be found xref:releases.adoc[here].
+The releases and migration info can be found link:{site-url}releases/[here].
 
 == Site Configuration
 

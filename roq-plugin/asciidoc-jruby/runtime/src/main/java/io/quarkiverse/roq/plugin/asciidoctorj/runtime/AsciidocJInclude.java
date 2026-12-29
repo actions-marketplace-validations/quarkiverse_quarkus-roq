@@ -1,5 +1,6 @@
 package io.quarkiverse.roq.plugin.asciidoctorj.runtime;
 
+import static io.quarkiverse.roq.plugin.asciidoctorj.runtime.AsciidoctorJConverter.PAGEDIR;
 import static io.quarkiverse.roq.plugin.asciidoctorj.runtime.AsciidoctorJConverter.ROOTDIR;
 import static org.asciidoctor.Options.BASEDIR;
 
@@ -49,10 +50,15 @@ public class AsciidocJInclude extends IncludeProcessor {
 
         final String dir = reader.getDir();
         Charset charset = Charset.forName((String) document.getAttributes().getOrDefault("encoding", "UTF-8"));
-        final Path baseDir = Path.of(document.getOptions().getOrDefault(BASEDIR, "").toString());
         final Path rootDir = Path.of(document.getOptions().getOrDefault(ROOTDIR, "").toString());
-        Path p = Path.of(target);
-        Path targetPath = (p.isAbsolute() ? p : baseDir.resolve(dir).resolve(target)).normalize();
+        final Path baseDir = Path.of(document.getOptions().getOrDefault(BASEDIR, "").toString());
+        // Includes are always relative to the page, even when base_dir is rooted at the site directory.
+        final Path pageDir = Path.of(document.getOptions().getOrDefault(PAGEDIR, baseDir.toString()).toString());
+        // In the top-level document the reader dir is base_dir itself; anywhere else it is the directory of
+        // the file we are currently reading, which must keep winning so nested includes stay relative to it.
+        final Path readerDir = Path.of(dir);
+        final Path includeDir = readerDir.equals(baseDir) ? pageDir : pageDir.resolve(readerDir);
+        Path targetPath = resolveTargetPath(includeDir, target);
 
         if (safeLevel >= SafeMode.SAFE.getLevel()) {
             if (!targetPath.startsWith(rootDir.normalize())) {
@@ -60,10 +66,10 @@ public class AsciidocJInclude extends IncludeProcessor {
             }
         }
 
-        String resourcePath = StringPaths.toUnixPath(targetPath.toString());
+        String resourcePath = resolveResourcePath(targetPath, rootDir);
         try (InputStream resource = Thread.currentThread().getContextClassLoader().getResourceAsStream(resourcePath)) {
             if (resource != null) {
-                pushInclude(reader, new String(resource.readAllBytes(), charset), target, attributes);
+                pushInclude(reader, new String(resource.readAllBytes(), charset), target, targetPath, attributes);
                 return;
             }
         } catch (IOException e) {
@@ -76,15 +82,15 @@ public class AsciidocJInclude extends IncludeProcessor {
             return;
         }
         try {
-            pushInclude(reader, Files.readString(targetPath, charset), target, attributes);
+            pushInclude(reader, Files.readString(targetPath, charset), target, targetPath, attributes);
         } catch (IOException e) {
             log(new LogRecord(Severity.ERROR, "Can't read '" + target + "'"));
         }
 
     }
 
-    private void pushInclude(PreprocessorReader reader, String content, String target, Map<String, Object> attributes)
-            throws IOException {
+    private void pushInclude(PreprocessorReader reader, String content, String target, Path targetPath,
+            Map<String, Object> attributes) throws IOException {
         String tagsValue = resolveTagsValue(attributes);
         final String processedContent = String.join("\n", processInclude(content, attributes));
 
@@ -99,9 +105,16 @@ public class AsciidocJInclude extends IncludeProcessor {
             }
         }
 
+        // The reader derives its dir from the `file` argument, and that dir is what the next level of
+        // include:: resolves against. Passing `target` -- which is relative to the *including* file --
+        // loses the directory after two levels of nesting: a.adoc includes sub/b.adoc (reader dir
+        // becomes "sub", still right), b.adoc includes c.adoc (reader dir becomes "." because `target`
+        // carries no directory of its own), and c.adoc's includes are then looked for in the top
+        // directory instead of in sub/. Pass the resolved file, which is right at every depth, and
+        // keep `target` as the displayed path.
         reader.pushInclude(
                 processedContent,
-                target,
+                targetPath.toString(),
                 target,
                 1,
                 attributes);
@@ -115,6 +128,18 @@ public class AsciidocJInclude extends IncludeProcessor {
             return (String) attrs.get("tags");
         }
         return null;
+    }
+
+    public static Path resolveTargetPath(Path includeDir, String target) {
+        Path p = Path.of(target);
+        return (p.isAbsolute() ? p : includeDir.resolve(target)).normalize();
+    }
+
+    public static String resolveResourcePath(Path targetPath, Path rootDir) {
+        String resolved = targetPath.startsWith(rootDir)
+                ? rootDir.relativize(targetPath).toString()
+                : targetPath.toString();
+        return StringPaths.toUnixPath(resolved);
     }
 
     static Set<String> collectTagNames(List<String> lines) {

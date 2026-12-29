@@ -22,6 +22,7 @@ import org.asciidoctor.ast.Document;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.roq.frontmatter.runtime.RoqTemplateAttributes;
+import io.quarkiverse.roq.plugin.asciidoc.common.runtime.RoqAsciidocAttributes;
 import io.quarkiverse.tools.stringpaths.StringPaths;
 
 @Singleton
@@ -29,23 +30,41 @@ public class AsciidoctorJConverter {
 
     private static final Logger LOG = Logger.getLogger(AsciidoctorJConverter.class);
     public static final String ROOTDIR = "root_dir";
+    public static final String PAGEDIR = "page_dir";
+    public static final String TRUE = Boolean.TRUE.toString();
+    // Kept for compatibility, see RoqAsciidocAttributes.EMPTY.
+    public static final String EMPTY = RoqAsciidocAttributes.EMPTY;
 
     private final Asciidoctor asciidoctor;
     private final Map<String, String> configuredAttributes;
+    private final SafeMode safeMode;
+    private final AsciidoctorJConfig.BaseDir baseDir;
 
     @Inject
     public AsciidoctorJConverter(AsciidoctorJConfig config) {
-        this(config.attributes());
+        this(config.attributes(), config.safeMode(), config.baseDir());
     }
 
     public AsciidoctorJConverter(Map<String, String> configuredAttributes) {
+        this(configuredAttributes, SafeMode.SAFE, AsciidoctorJConfig.BaseDir.PAGE);
+    }
+
+    public AsciidoctorJConverter(Map<String, String> configuredAttributes, AsciidoctorJConfig.BaseDir baseDir) {
+        this(configuredAttributes, SafeMode.SAFE, baseDir);
+    }
+
+    public AsciidoctorJConverter(Map<String, String> configuredAttributes, SafeMode safeMode,
+            AsciidoctorJConfig.BaseDir baseDir) {
         this.configuredAttributes = configuredAttributes;
+        this.safeMode = safeMode;
+        this.baseDir = baseDir;
         LOG.info("Starting Asciidoctorj...");
         final Instant start = Instant.now();
         this.asciidoctor = Asciidoctor.Factory.create();
         asciidoctor.requireLibrary("asciidoctor-diagram");
         asciidoctor.javaExtensionRegistry().includeProcessor(new AsciidocJInclude());
-        LOG.infof("Asciidoctorj started in %sms", Duration.between(start, Instant.now()).toMillis());
+        LOG.infof("Asciidoctorj started in %sms with safe mode: %s", Duration.between(start, Instant.now()).toMillis(),
+                safeMode);
 
     }
 
@@ -80,22 +99,37 @@ public class AsciidoctorJConverter {
         if (templateAttributes.sitePath() != null) {
             attributes.attribute("site-path", templateAttributes.sitePath());
         }
-        configuredAttributes.forEach(attributes::attribute);
+        // SmallRye Config cannot represent empty-string map values, so boolean
+        // AsciiDoc attributes (e.g. sectanchors) are stored as "true" in config.
+        // Convert back to "" so AsciidoctorJ sees them as boolean flags.
+        // Value attributes that must be empty (e.g. idprefix) use the EMPTY marker instead.
+        configuredAttributes.forEach((k, v) -> attributes.attribute(k, RoqAsciidocAttributes.value(v)));
         asciidocAttributes.forEach(attributes::attribute);
 
         final OptionsBuilder optionsBuilder = Options.builder();
         if (templateAttributes.sourcePath() != null) {
             Path sourcePath = Paths.get(templateAttributes.sourcePath());
-            Path templateDir = sourcePath.getParent();
-            optionsBuilder.option(BASEDIR, templateDir.toAbsolutePath().toString());
-            optionsBuilder.option(ROOTDIR, templateAttributes.sourceRootPath());
+            Path pageDir = sourcePath.getParent().toAbsolutePath();
+            String rootDir = templateAttributes.sourceRootPath();
+            optionsBuilder.option(PAGEDIR, pageDir.toString());
+            optionsBuilder.option(ROOTDIR, rootDir);
+            // base_dir doubles as the safe-mode jail: file operations on the Ruby side must live below it.
+            // Rooting it at the site directory allows reading from and writing to any location under the site.
+            optionsBuilder.option(BASEDIR, resolveBaseDir(pageDir, rootDir).toString());
             attributes.attribute("docname", StringPaths.removeExtension(sourcePath.getFileName().toString()));
         }
         return optionsBuilder
-                .safe(SafeMode.SAFE)
+                .safe(safeMode)
                 .backend("html5")
                 .attributes(attributes.build())
                 .build();
+    }
+
+    private Path resolveBaseDir(Path pageDir, String rootDir) {
+        if (baseDir == AsciidoctorJConfig.BaseDir.SITE && rootDir != null && !rootDir.isBlank()) {
+            return Paths.get(rootDir).toAbsolutePath();
+        }
+        return pageDir;
     }
 
     public String apply(String asciidoc,

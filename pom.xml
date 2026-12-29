@@ -5,7 +5,7 @@
     <parent>
         <groupId>io.quarkiverse</groupId>
         <artifactId>quarkiverse-parent</artifactId>
-        <version>22</version>
+        <version>26</version>
     </parent>
     <groupId>io.quarkiverse.roq</groupId>
     <artifactId>quarkus-roq-project-parent</artifactId>
@@ -40,17 +40,17 @@
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <quarkus.version>3.35.1</quarkus.version>
+        <quarkus.version>3.40.1.2</quarkus.version>
         <quarkus-qute-web.version>3.4.5</quarkus-qute-web.version>
         <asciidoctorj.version>3.0.1</asciidoctorj.version>
         <asciidoctorj-diagram.version>3.2.1</asciidoctorj-diagram.version>
-        <quarkus-web-bundler.version>2.3.4</quarkus-web-bundler.version>
-        <asciidoc-java.version>1.2.16</asciidoc-java.version>
-        <jandex.version>3.6.0</jandex.version>
-        <jsoup.version>1.23.2</jsoup.version>
+        <quarkus-web-bundler.version>3.0.0</quarkus-web-bundler.version>
+        <asciidoc-java.version>1.3.1</asciidoc-java.version>
+        <jandex.version>3.6.1</jandex.version>
+        <jsoup.version>1.24.1</jsoup.version>
         <assertj.version>3.27.7</assertj.version>
-        <jgit.version>7.7.1.202607240634-r</jgit.version>
-        <bouncycastle.version>1.85</bouncycastle.version>
+        <jgit.version>7.8.1.202611041320-r</jgit.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
         <raclette.version>0.1.0.CR3</raclette.version>
     </properties>
 
@@ -133,6 +133,7 @@
             </activation>
             <modules>
                 <module>blog</module>
+                <module>migration</module>
             </modules>
         </profile>
     </profiles>

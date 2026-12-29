@@ -13,8 +13,8 @@
     <description>Command line interface for Roq static site generator</description>
 
     <properties>
-        <quarkus.version>3.39.1</quarkus.version>
-        <vertx.version>5.1.7</vertx.version>
+        <quarkus.version>3.40.1.2</quarkus.version>
+        <vertx.version>5.2.3</vertx.version>
     </properties>
 
     <dependencyManagement>
@@ -57,6 +57,11 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-project-core-extension-codestarts</artifactId>
             <version>${quarkus.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.quarkiverse.roq</groupId>
+            <artifactId>quarkus-roq-migration</artifactId>
+            <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>

@@ -24,9 +24,10 @@ john:
   url: https://example.com
 ```
 
-**Template access**:
+**Template access** (`inject:` is equivalent to `cdi:`):
 ```html
 {=cdi:authors.ia3andy.name}
+{=inject:authors.ia3andy.name}
 ```
 
 ### Data Directories
@@ -165,6 +166,44 @@ JsonArray contributors;
   <a href="{=author.url}">{=author.name}</a>
 {/let}
 ```
+
+### Writing Data Back (Reverse Mode)
+
+Inject `DataMappingWriter` to write a `@DataMapping` bean (or a new instance of a mapped type) back to its source file. YAML comments, key order and quoting of the existing file are kept, and unchanged values are left untouched. The YAML layout is normalized (e.g. blank lines may be dropped).
+
+```java
+@Inject
+DataMappingWriter writer;
+
+writer.save(new Authors(updatedList));   // writes to the file recorded at build time, returns its path
+writer.save(authors, Path.of("x.yml"));  // explicit target, format from the extension
+```
+
+- Supported: `OBJECT_FILE` and `ARRAY_FILE` (the bean's single `List` property is written as the root array). Directory mappings throw `UnsupportedOperationException`.
+- Injected class-based beans are client proxies; they are unwrapped automatically.
+- `DataSerializer#write(data, originalContent, DataFormat)` is the file-agnostic core (useful in prod or tests).
+- `save(bean)` only works for local project files (the Roq site `data/` directory): data from classpath resources (a theme, `src/main/resources`) can't be saved. It also fails if the source file no longer exists (e.g. the app runs away from the project it was built from).
+- In dev mode, saving a data file triggers a live reload.
+
+### Testing with Fixture Data
+
+To test against small hand-written data, replace a `@DataMapping` bean in a `@QuarkusTest` with a CDI alternative produced by a `QuarkusTestProfile` (the bean then only exists when that profile is used):
+
+```java
+public static class Profile implements QuarkusTestProfile {
+    @Produces @Singleton @Alternative @Priority(1)
+    Authors authors() {
+        return new Authors(Map.of("jane", new Authors.Author("Jane Doe", "https://example.com/jane")));
+    }
+}
+```
+
+- Use `@Singleton` for records, `@ApplicationScoped` for classes (the scopes of the Roq synthetic beans).
+- Only injection points see the alternative: a template reading `cdi:<name>` directly still shows the real data, so have pages read through a consumer bean that injects the data bean.
+- A different profile restarts the app; the alternative must live in `src/test/java`.
+- Also works with `@QuarkusTest @RoqAndRoll @TestProfile(...)`; each `@RoqAndRoll` class regenerates the whole site, so keep such classes few.
+- `QuarkusMock` / `@InjectMock` work on mapped classes in plain `@QuarkusTest` (no restart) but not on records (`@Singleton`, even with `convertScopes = true`), and their mocks are not seen by `@RoqAndRoll` generation.
+- Swapping the data directory via a profile does not work: data is read at build time and local files win over classpath resources.
 
 ### Common Pitfalls
 

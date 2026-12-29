@@ -145,12 +145,12 @@
                     <dependency>
                         <groupId>org.mvnpm.at.mvnpm</groupId>
                         <artifactId>tiptap</artifactId>
-                        <version>3.31.2</version>
+                        <version>3.35.2</version>
                     </dependency>
                     <dependency>
                         <groupId>org.mvnpm</groupId>
                         <artifactId>yaml</artifactId>
-                        <version>2.9.0</version>
+                        <version>2.9.1</version>
                     </dependency>
                     <dependency>
                         <groupId>org.mvnpm</groupId>

@@ -14,6 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import io.quarkiverse.roq.frontmatter.runtime.model.*;
+import io.quarkiverse.roq.frontmatter.runtime.utils.HtmlUrls;
 import io.quarkiverse.roq.frontmatter.runtime.utils.TemplateLink;
 import io.quarkiverse.tools.stringpaths.StringPaths;
 import io.quarkus.qute.TemplateExtension;
@@ -175,6 +176,26 @@ public class RoqTemplateExtension {
     }
 
     /**
+     * Returns the given HTML with the relative URLs of its {@code src}, {@code srcset}, {@code href} and {@code poster}
+     * attributes
+     * made absolute, resolved against the given base URL the same way a browser would resolve them on that page.<br>
+     * Use it when a page's content is shown somewhere other than the page itself, such as an RSS feed: a file
+     * attached to a directory page is usually referenced relatively (e.g. {@code <img src="diagram.png">}), which
+     * a feed reader would otherwise resolve against the feed URL.<br>
+     * URLs that are already absolute, protocol-relative ({@code //...}), fragments ({@code #...}) or use another
+     * scheme ({@code mailto:}, {@code data:}...) are left as they are.<br>
+     * When the base URL is only a path (no {@code site.url} configured), the URLs are resolved to paths from the
+     * site root instead.<br>
+     * Example: "{post.content.absoluteUrls(post.url.absolute)}".
+     *
+     * @param html the rendered HTML
+     * @param baseUrl the absolute URL of the page the HTML belongs to
+     */
+    public static String absoluteUrls(String html, String baseUrl) {
+        return HtmlUrls.absolutize(html, baseUrl);
+    }
+
+    /**
      * Returns the same text with a limit on the number of words, adds "..." if truncated.<br>
      * Example: "{'Hello World'.wordLimit(1)}" → "Hello...".
      */
@@ -241,6 +262,22 @@ public class RoqTemplateExtension {
     public static String slugify(String text, boolean lowerCase, boolean preservePath) {
         String result = StringPaths.slugify(text, preservePath, false);
         return lowerCase ? result.toLowerCase() : result;
+    }
+
+    /**
+     * Reads a FM data boolean, which can be a boolean or a string ({@code true}/{@code yes}/{@code on} or
+     * {@code false}/{@code no}/{@code off}, in any case) depending on where the data comes from.<br>
+     * Example: "{#if page.data('show-header', true).asBoolean}".
+     *
+     * @throws IllegalArgumentException when the value is something else
+     */
+    public static boolean asBoolean(Object o) {
+        final Boolean parsed = RoqFrontMatterKeys.parseBoolean(o);
+        if (parsed == null) {
+            throw new IllegalArgumentException(
+                    "Expected a boolean (true/false, yes/no or on/off), found: '%s'".formatted(o));
+        }
+        return parsed;
     }
 
     /**
@@ -394,10 +431,10 @@ public class RoqTemplateExtension {
      * Examples: "{page.date.style('long')}", "{page.date.style('yyyy, MMM dd')}".
      */
     @TemplateExtension(matchName = "style")
-    public static String dateStyle(ZonedDateTime date, String styleOrFormat,
+    public static String dateStyle(ZonedDateTime date, Object styleOrFormat,
             @TemplateAttribute(TemplateInstance.LOCALE) Object locale) {
         Locale loc = resolveLocale(locale);
-        String style = styleOrFormat == null || styleOrFormat.isEmpty() ? "medium" : styleOrFormat;
+        String style = styleOrFormat == null || styleOrFormat.toString().isEmpty() ? "medium" : styleOrFormat.toString();
         return switch (style.toLowerCase()) {
             case "short" -> date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(loc));
             case "medium" -> date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(loc));

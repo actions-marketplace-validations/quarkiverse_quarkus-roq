@@ -34,7 +34,7 @@ src/main/resources/
 
 ### FrontMatter Pages
 
-Pages in `content/` use YAML frontmatter between `---` delimiters. Supported formats: `.md` (Markdown), `.html`, `.adoc` (AsciiDoc).
+Pages in `content/` use YAML frontmatter between `---` delimiters. Supported formats: `.md` (Markdown), `.html`, `.adoc` (AsciiDoc). Default template extensions: `html`, `xhtml`, `htm`, `json`, `yaml`, `yml`, `xml`, `qute.txt` (`llms.qute.txt` -> `/llms.txt`), configurable with `quarkus.qute.suffixes`.
 
 ```yaml
 ---
@@ -47,6 +47,7 @@ date: 2024-08-29 13:32:20 +0200
 tags: [blogging, quarkus]
 author: ia3andy
 robots: noindex
+no-index-all: false
 draft: false
 paginate:
   collection: posts
@@ -67,7 +68,10 @@ Key fields:
 - **tags** — String or array of tags
 - **author** — Author identifier
 - **lang** — Language/locale of the page (e.g. `fr`, `en-US`). Drives the rendered `<html lang="...">` attribute and the `og:locale` SEO meta tag. Resolution order: page `lang` → site `lang` (set in the index page frontmatter) → the JVM default locale. This is independent of `site.defaultLocale`, which only controls the fallback locale used for locale-aware date formatting (`page.date.shortDate`, etc.)
-- **robots** — Value rendered as `<meta name="robots">` in the HTML head by the built-in `{#seo page site /}` tag (e.g. `noindex`, `nofollow`, `noindex, nofollow`). Use it to keep drafts, internal docs, or staging pages out of search engine indexes. The meta tag is only emitted when the key is set on the page
+- **html-class** / **body-class** — CSS classes rendered on `<html>` / `<body>` by `roq-base/default`. Can be set on a page, or on a layout to apply a default to every page using it; a page's own value replaces the layout's, like any other frontmatter key. No attribute is rendered when neither is set
+- **robots** — Value rendered as `<meta name="robots">` in the HTML head by the built-in `{#seo page site /}` tag (e.g. `noindex`, `nofollow`, `noindex, nofollow`). Use it to keep drafts, internal docs, or staging pages out of search engine indexes. The meta tag is only emitted when the key is set on the page, or as `noindex` when `no-index-all` is `true`
+- **no-index-all** — `true` to keep the page out of every index at once: sitemap, llms.txt, search index and future indexation plugins. It also defaults `robots` to `noindex`. A plugin key on the same page (`sitemap: true`, `llmstxt: true`, `search: true`) wins over it
+- **seoAlternates** — Alternate versions of the page, rendered as `<link rel="alternate">` by the built-in `{#seo page site /}` tag: a list of entries with an `href` and an optional `type`. The markdown-twin plugin fills it with the page's Markdown twin; a list set on the page keeps its entries and gets the plugin's entry after them, and `false` renders none
 - **draft** — `true` to mark as draft (hidden unless `site.draft=true`)
 - **paginate** — Enable pagination. Shorthand: `paginate: posts`. Full config: `collection`, `size`, `link`
 - **redirect_from** / **aliases** — Old URLs that redirect to this page (requires aliases plugin)
@@ -340,8 +344,9 @@ paginate:
 <a href="{=site.url('posts/my-post')}">Link</a>
 <a href="{=site.url('docs', 'getting-started')}">Docs</a>
 
-{! CDI beans (data files) !}
+{! CDI beans (data files), `inject:` is equivalent to `cdi:` !}
 {=cdi:authors.ia3andy.name}
+{=inject:authors.ia3andy.name}
 {#for item in cdi:contributors.contributors}{=item.name}{/for}
 
 {! Let bindings !}
@@ -418,7 +423,7 @@ Add to root layout `<head>`:
 {#ga4 /}
 ```
 
-- `{#seo page site /}` — generates `<title>`, `<meta>` author/description, Open Graph and Twitter card tags. Also emits `<meta name="robots">` when the page frontmatter defines a `robots:` value
+- `{#seo page site /}` — generates `<title>`, `<meta>` author/description, Open Graph and Twitter card tags. Also emits `<meta name="robots">` when the page frontmatter defines a `robots:` value, or `noindex` when it sets `no-index-all: true`, and one `<link rel="alternate">` per `seoAlternates` entry
 - `{#rss site /}` — adds the RSS `<link>` tag to the HTML head (does not generate the feed itself). Included by the base theme layout and all built-in themes
 - `{#favicon site /}` — auto-discovers favicon files from `public/` (favicon.svg, .ico, .png, apple-touch-icon.png)
 - `{#ga4 /}` — Google Analytics 4 (configure `analytics.ga4` in site index frontmatter)
@@ -436,6 +441,7 @@ Date formatting (on `ZonedDateTime`):
 Content helpers:
 - `{=text.slugify}` — URL-friendly slug
 - `{=htmlContent.stripHtml}` — remove HTML tags
+- `{=htmlContent.absoluteUrls(page.url.absolute)}` — resolve relative `src`/`href`/`poster` URLs against the page (for feeds or other places content is embedded)
 - `{=text.numberOfWords}` — word count
 - `{=text.wordLimit(n)}` — truncate to N words
 - `{=page.readTime}` — estimated reading time in minutes
@@ -471,5 +477,5 @@ For advanced Qute template needs (e.g. `@TemplateExtension` to add custom method
 - **Wrong directory location** — Standalone Roq FrontMatter uses `src/main/resources/` for `content/`, `templates/`, `public/`, `data/`. The full `quarkus-roq` extension uses project root instead.
 - **Layout resolution** — `layout: page` resolves local first, then theme fallback (themes require full `quarkus-roq`). Use `theme-layout: page` to explicitly target the theme layout.
 - **Date format in filenames** — Collection documents must use `YYYY-MM-DD-slug.md` format for date extraction.
-- **Image resolution** — Images can be: a full URL (`https://...`), a filename resolved from `public/images/`, or an attached file name for directory-based pages. Do NOT use the `images/` prefix in frontmatter or template calls (e.g. `image: photo.jpg`, not `image: images/photo.jpg`).
+- **Image resolution** — Images can be: a full URL (`https://...`), a filename resolved from `public/images/`, or an attached file name for directory-based pages. A path starting with `/` is looked up in `public/images/` first, then from the site root (`/assets/card.png` → `public/assets/card.png`). Do NOT use the `images/` prefix in frontmatter or template calls (e.g. `image: photo.jpg`, not `image: images/photo.jpg`).
 - **Escaping Qute** — With alt syntax enabled, plain `{expression}` is not evaluated, so escaping is not needed. Without alt syntax, use `\{expression}` to escape Qute expressions that should be rendered literally. You can also add pages to `site.escaped-pages` config to skip Qute parsing entirely.

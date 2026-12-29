@@ -1,6 +1,7 @@
 package io.quarkiverse.roq.frontmatter.runtime.model;
 
 import static io.quarkiverse.roq.frontmatter.runtime.RoqFrontMatterKeys.DESCRIPTION;
+import static io.quarkiverse.roq.frontmatter.runtime.RoqFrontMatterKeys.NO_INDEX_ALL;
 import static io.quarkiverse.roq.frontmatter.runtime.RoqFrontMatterKeys.TITLE;
 import static io.quarkiverse.roq.frontmatter.runtime.RoqTemplates.ROQ_PAGE_CONTENT_FRAGMENT;
 import static io.quarkiverse.roq.frontmatter.runtime.model.RoqUrl.isAbsolute;
@@ -23,6 +24,7 @@ import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.roq.exception.RoqException;
+import io.quarkiverse.roq.frontmatter.runtime.RoqFrontMatterKeys;
 import io.quarkiverse.roq.frontmatter.runtime.RoqTemplateAttributes;
 import io.quarkiverse.roq.frontmatter.runtime.exception.RoqStaticFileException;
 import io.quarkiverse.roq.frontmatter.runtime.utils.SoftLazyValue;
@@ -75,6 +77,14 @@ public class Page {
      */
     public String id() {
         return source().id();
+    }
+
+    /**
+     * Whether this page is excluded from all indexes (`no-index-all` from FM data): sitemap, llms.txt, search index
+     * and any other indexation plugin. A plugin key set on the page (e.g. `sitemap: true`) wins over it.
+     */
+    public boolean noIndexAll() {
+        return RoqFrontMatterKeys.readBoolean(data(), NO_INDEX_ALL, false);
     }
 
     /**
@@ -208,6 +218,9 @@ public class Page {
     /**
      * Get the image with the given name which is attached to this page
      * or available in the public image dir for non directory pages.
+     * <p>
+     * A name starting with {@code /} is a site image: it is looked up in the public image dir, then from the
+     * site root (e.g. {@code /assets/images/card.png} for {@code public/assets/images/card.png}).
      *
      * @param name the image name or relative path
      * @return the {@link RoqUrl} of the image
@@ -227,8 +240,16 @@ public class Page {
         }
         // An absolute path (starting with /) is a site-level image and should be
         // resolved against the public image dir, not the page-local files.
+        // If it is not in the public image dir, it is a path from the site root.
         if (isAbsolute(path)) {
-            return site().image(path.substring(1));
+            final String imagePath = path.substring(1);
+            if (!site().imageExists(imagePath)) {
+                final RoqUrl fromSiteRoot = site().fileFromSiteRoot(path);
+                if (fromSiteRoot != null) {
+                    return fromSiteRoot;
+                }
+            }
+            return site().image(imagePath);
         }
         path = normaliseName(path, source().files().slugified());
         return file(path);
@@ -251,7 +272,7 @@ public class Page {
             return site().imageExists(path);
         }
         if (isAbsolute(path)) {
-            return site().imageExists(path.substring(1));
+            return site().imageExists(path.substring(1)) || site().fileFromSiteRoot(path) != null;
         }
         path = normaliseName(path, source().files().slugified());
         return fileExists(path);

@@ -13,14 +13,21 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
+import org.jboss.jandex.DotName;
+import org.jboss.logging.Logger;
+
+import io.quarkiverse.roq.LargeRecords;
+import io.quarkiverse.roq.deployment.items.LargeRecordBuildItem;
 import io.quarkiverse.roq.generator.deployment.items.SelectedPathBuildItem;
 import io.quarkiverse.roq.generator.runtime.ConfiguredPathsProvider;
 import io.quarkiverse.roq.generator.runtime.Origin;
 import io.quarkiverse.roq.generator.runtime.RoqGenerator;
 import io.quarkiverse.roq.generator.runtime.RoqGeneratorConfig;
+import io.quarkiverse.roq.generator.runtime.RoqGeneratorMain;
 import io.quarkiverse.roq.generator.runtime.RoqGeneratorRecorder;
 import io.quarkiverse.roq.generator.runtime.RoqSelection;
 import io.quarkiverse.roq.generator.runtime.SelectedPath;
@@ -34,12 +41,16 @@ import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Record;
+import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
+import io.quarkus.deployment.builditem.QuarkusApplicationClassBuildItem;
+import io.quarkus.deployment.pkg.PackageConfig;
 import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.deployment.pkg.builditem.OutputTargetBuildItem;
 import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
 import io.quarkus.devui.spi.page.CardPageBuildItem;
 import io.quarkus.devui.spi.page.Page;
+import io.quarkus.runtime.annotations.QuarkusMain;
 import io.quarkus.vertx.http.deployment.devmode.NotFoundPageDisplayableEndpointBuildItem;
 import io.quarkus.vertx.http.deployment.spi.GeneratedStaticResourceBuildItem;
 import io.quarkus.vertx.http.deployment.spi.StaticResourcesBuildItem;
@@ -47,7 +58,11 @@ import io.quarkus.vertx.http.runtime.GeneratedStaticResourcesRecorder;
 
 class RoqGeneratorProcessor {
 
+    private static final Logger LOG = Logger.getLogger(RoqGeneratorProcessor.class);
+    private static final DotName QUARKUS_MAIN = DotName.createSimple(QuarkusMain.class.getName());
     private static final String FEATURE = "roq-generator";
+    private static final String SELECTION_RESOURCE = "roq-recorded/generator-selection.ser";
+    private static final String STATIC_FILES_RESOURCE = "roq-recorded/generator-static-files.ser";
 
     @BuildStep
     FeatureBuildItem feature() {
@@ -63,6 +78,32 @@ class RoqGeneratorProcessor {
                 .icon("font-awesome-solid:link"));
 
         return pageBuildItem;
+    }
+
+    @BuildStep(onlyIfNot = IsDevelopment.class)
+    void batchMain(RoqGeneratorConfig config,
+            CombinedIndexBuildItem index,
+            PackageConfig packageConfig,
+            BuildProducer<QuarkusApplicationClassBuildItem> quarkusApplicationClass,
+            BuildProducer<AdditionalBeanBuildItem> additionalBeans) {
+        if (!config.batch()) {
+            return;
+        }
+        // Same precedence as Quarkus' MainClassBuildStep: an explicit main class, then an unnamed @QuarkusMain
+        final Optional<String> otherMain = packageConfig.mainClass()
+                .or(() -> index.getIndex().getAnnotations(QUARKUS_MAIN).stream()
+                        .filter(a -> a.value("name") == null || a.value("name").asString().isEmpty())
+                        .map(a -> a.target().asClass().name().toString())
+                        .findFirst());
+        if (otherMain.isPresent()) {
+            LOG.warnf("'quarkus.roq.generator.batch' is enabled but the application provides its own main class (%s), "
+                    + "which takes precedence: the static site will not be generated on startup. "
+                    + "Inject RoqGenerator and call generateBlocking() from your main to generate it.",
+                    otherMain.get());
+            return;
+        }
+        additionalBeans.produce(AdditionalBeanBuildItem.unremovableOf(RoqGeneratorMain.class));
+        quarkusApplicationClass.produce(new QuarkusApplicationClassBuildItem(RoqGeneratorMain.class));
     }
 
     @BuildStep
@@ -108,8 +149,13 @@ class RoqGeneratorProcessor {
     @Record(ExecutionTime.STATIC_INIT)
     void initStaticFiles(
             BuildSelectionBuildItem buildSelection,
+            BuildProducer<LargeRecordBuildItem> largeRecords,
             RoqGeneratorRecorder recorder) {
-        recorder.setStaticFiles(buildSelection.staticFiles());
+        // Large sites have tens of thousands of entries: recorded, they would exceed the
+        // constant pool of one generated class.
+        largeRecords.produce(new LargeRecordBuildItem(STATIC_FILES_RESOURCE,
+                LargeRecords.serialize(new HashMap<>(buildSelection.staticFiles()))));
+        recorder.setStaticFiles(STATIC_FILES_RESOURCE);
     }
 
     @BuildStep
@@ -117,8 +163,11 @@ class RoqGeneratorProcessor {
     void initSelection(
             BuildSelectionBuildItem buildSelection,
             OutputTargetBuildItem outputTarget,
+            BuildProducer<LargeRecordBuildItem> largeRecords,
             RoqGeneratorRecorder recorder) {
-        recorder.setBuildSelectedPaths(buildSelection.selectedPaths());
+        RoqSelection selection = new RoqSelection(new ArrayList<>(buildSelection.selectedPaths().paths()));
+        largeRecords.produce(new LargeRecordBuildItem(SELECTION_RESOURCE, LargeRecords.serialize(selection)));
+        recorder.setBuildSelectedPaths(SELECTION_RESOURCE);
         recorder.setOutputTarget(outputTarget.getOutputDirectory().toAbsolutePath().toString());
     }
 

@@ -112,6 +112,18 @@ __{=page.data.the-rope}!__ <3>
 
 NOTE: By default, pages use the `page` layout and documents in collections use the `post` layout (from the theme if <<install-theme, using one>>). You can override this with `layout:` in the FrontMatter.
 
+[#template-extensions]
+=== Template extensions
+
+Content files are processed as templates when they use one of these extensions: `html`, `xhtml`, `htm`, `json`, `yaml`, `yml`, `xml`, `qute.txt` (plus the <<Markup languages, markup>> ones). A `.qute.txt` file is generated as `.txt` (e.g. `llms.qute.txt` -> `/llms.txt`).
+
+To change this list, set `quarkus.qute.suffixes` in `config/application.properties` (e.g. adding `txt`):
+
+[source,properties]
+----
+quarkus.qute.suffixes=html,xhtml,htm,json,yaml,yml,xml,qute.txt,txt
+----
+
 === Markup languages
 
 You can use different markup languages in Roq content.
@@ -144,6 +156,54 @@ If you don't need Markdown, you can disable it by excluding the Markdown plugin 
 ====
 
 TIP: See the link:/markups/markdown/[Markdown markup test] page for example usage of all supported Markdown features.
+
+[#markdown-extensions]
+===== Markdown extensions
+
+Markdown rendering is provided by https://docs.quarkiverse.io/quarkus-qute-web/dev/markdown.html[Quarkus Qute Web Markdown,window=_blank], which bundles the following commonmark-java extensions. They are all enabled by default and can be turned on or off individually with configuration properties:
+
+[cols="1,2,3", options="header"]
+|===
+| Extension | Property | Description
+
+| Tables
+| `quarkus.qute.web.markdown.plugin.tables.enabled`
+| GitHub Flavored Markdown tables (`\| a \| b \|`).
+
+| Autolink
+| `quarkus.qute.web.markdown.plugin.autolink.enabled`
+| Turns bare URLs and email addresses into links without needing the `<...>` or `[...]()` syntax.
+
+| Heading anchor
+| `quarkus.qute.web.markdown.plugin.heading-anchor.enabled`
+| Adds an `id` attribute to every heading (e.g. `## My Title` becomes `<h2 id="my-title">`), so headings can be linked to with `#my-title`.
+
+| Alerts
+| `quarkus.qute.web.markdown.plugin.alerts.enabled`
+| GitHub Flavored Markdown alert blocks (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`).
+|===
+
+All properties are booleans and default to `true`. For example, to disable autolinks and tables:
+
+[source,properties]
+.application.properties
+----
+quarkus.qute.web.markdown.plugin.autolink.enabled=false
+quarkus.qute.web.markdown.plugin.tables.enabled=false
+----
+
+The alerts extension also lets you register custom alert types (the key must be uppercase, the value is the title displayed in the block):
+
+[source,properties]
+.application.properties
+----
+quarkus.qute.web.markdown.plugin.alerts.custom-types.INFO=Information
+quarkus.qute.web.markdown.plugin.alerts.custom-types.BUG=Known Bug
+----
+
+NOTE: The heading anchor extension only adds the `id` attributes, it does not render a visible link icon next to headings. Add your own CSS/JS if you want clickable anchors.
+
+TIP: See the https://docs.quarkiverse.io/quarkus-qute-web/dev/markdown.html#extension-configuration-reference[Quarkus Qute Web configuration reference,window=_blank] for the complete list of Markdown properties.
 
 ==== AsciiDoc
 
@@ -514,7 +574,26 @@ Common values:
 * `nofollow` — don't follow links from this page
 * `noindex, nofollow` — combine both
 
-The `<meta name="robots">` tag is only rendered when the `robots` key is set on the page.
+The `<meta name="robots">` tag is rendered when the `robots` key is set on the page, or as `noindex` when the page sets `no-index-all: true` (see <<no-index-all>>).
+
+==== Alternate versions of a page (per page)
+
+The `{#seo page site /}` tag renders the page's `seoAlternates` data, a list of entries with an `href` and an optional `type`, as `<link rel="alternate">` tags. The link:/plugin/markdown-twin/[Markdown Twin plugin] fills it with the page's Markdown twin. A list set in a page's FrontMatter keeps its entries, and the plugin adds the twin's entry after them. Set `seoAlternates` to `false` to render none.
+
+[[no-index-all]]
+==== Excluding a page from all indexes (per page)
+
+Set `no-index-all: true` in a page's (or document's) FrontMatter to keep it out of every index at once: the link:/plugin/sitemap/[sitemap], <<llmstxt,llms.txt>>, the link:/plugin/lunr-search/[search index], and any other indexation plugin. It also defaults the `robots` meta tag to `noindex`.
+
+[source,yaml]
+----
+---
+title: "Section Header"
+no-index-all: true
+---
+----
+
+A plugin key set on the same page wins over it. The check order is: the plugin key (`sitemap`, `llmstxt`, `search`, `mdtwin`), then `no-index-all`, then the default (indexed). For example, `no-index-all: true` with `llmstxt: true` keeps the page in llms.txt only, and `robots: "index, follow"` keeps that explicit `robots` value.
 
 Configure site-wide SEO defaults through the site index frontmatter:
 
@@ -596,7 +675,7 @@ By default, `<content:encoded>` contains the post description. Use the `contentL
 {#include fm/rss.html contentLimit=0 /}  <1>
 {#include fm/rss.html contentLimit=150 /}  <2>
 ----
-<1> Full rendered content
+<1> Full rendered content; relative links and image URLs are made absolute so they work in feed readers
 <2> Content abstract limited to 150 words
 
 [[llmstxt]]
@@ -621,7 +700,7 @@ To enable llms.txt generation, create the following content files:
 {#include fm/llms-full.html}
 ----
 
-To exclude a specific page, set `llmstxt: false` in its frontmatter.
+To exclude a specific page, set `llmstxt: false` in its frontmatter. A page with `no-index-all: true` (see <<no-index-all>>) is excluded too, unless it sets `llmstxt: true`.
 
 ==== Loading Roq context in your AI assistant
 
@@ -840,11 +919,12 @@ NOTE: Supported extensions: `.json`, `.yml`, `.yaml`.
 bar: Roq
 ----
 
-Access it with the `cdi` namespace:
+Access it with the `cdi` namespace, or its equivalent, the `inject` namespace:
 
 [source,html]
 ----
 {=cdi:foo.bar}
+{=inject:foo.bar}
 ----
 
 For structured data:
@@ -914,6 +994,9 @@ The Qute templating language supports a concept called https://quarkus.io/guides
 | ``htmlContent.stripHtml``
 | Returns the text with all HTML tags removed
 
+| ``htmlContent.absoluteUrls(baseUrl)``
+| Returns the HTML with relative `src`, `href` and `poster` URLs resolved against `baseUrl`, for content shown away from its page (e.g. `{post.content.absoluteUrls(post.url.absolute)}` in a feed)
+
 | ``page.readTime``
 | Returns the estimated reading time in minutes for the page content
 
@@ -978,7 +1061,7 @@ For more details, see the https://quarkus.io/guides/qute#template-extension-meth
 [#site-static]
 == Site static files
 
-Site static files are served as-is without any additional processing. By default, all files in `public/` are scanned as static files.
+Site static files are served as-is without any additional processing. By default, all files in `public/` are scanned as static files, except the <<ignored-files,ignored files>>.
 
 [source]
 ----
@@ -997,6 +1080,27 @@ TIP: `site.file(path)` also checks that the file exists on disk and will adapt o
 
 To improve SEO, all static files are *slugified*, Roq replaces non-URL-friendly characters with `-`. URL-friendly characters are alphanumeric, `-`, and `_` (multiple dots are also tolerated for files). Using `site.file` and `page.file` variables automatically applies this replacement on returned url (same for images). To disable this behavior, set `site.slugify-files=false` in Roq’s configuration.
 
+[#ignored-files]
+== Ignored files
+
+Roq ignores some files in the content, public and static directories (`content/`, `public/` and `static/` by default). An ignored file is not published: it is neither a page, nor an attached file, nor a site static file.
+By default, Roq ignores every file and directory whose name starts with an underscore (`_`), such as `content/_notes.html` or `public/_redirects`.
+
+To ignore more files, list patterns in `site.ignored-files`. Roq matches each pattern against the whole path of each file relative to the scanned directory, not relative to the site directory, and applies each pattern to all of these directories. The layouts, and the other templates of a site in the project directory, are filtered the same way, relative to `templates/`. So `wip/++**++` ignores the files of `content/wip/` but not those of `content/notes/wip/`, and `wip` or `wip/` ignores nothing, because a pattern matches files, not directories. To match at any depth, list both forms, as the default list does with `+++**/_**,_**+++`:
+
+[source,properties]
+----
+site.ignored-files=wip/**,**/wip/**
+----
+
+Patterns are Java `PathMatcher` globs, where `*` stops at a `/`, or regular expressions with the `regex:` prefix. The value is a comma-separated list, so a comma splits a pattern: write `++**++.tmp,++**++.bak` rather than `++**++.{tmp,bak}`. Avoid backslashes in a regular expression, because `application.properties` and the list conversion both remove them, and avoid `/` in a regular expression for a site built on Windows, where the path uses `\`.
+
+To publish files that the defaults ignore, set `site.default-ignored-files`: its value replaces the default list. The value cannot be empty, so to ignore no file by default, give a pattern that matches nothing, such as `nomatch`. A `!` at the start of a pattern is an ordinary character, so it does not publish an ignored file. For example, this value publishes `public/_redirects` and keeps the other files whose name starts with an underscore ignored:
+
+[source,properties]
+----
+site.default-ignored-files=**/_**,regex:_(?!redirects$).*
+----
 
 [#page-files]
 == Page attached static files
@@ -1057,6 +1161,8 @@ TIP: `site.image(name)` is equivalent to:
 When a page is a directory (for example `posts/surf/index.html`), the method `{=page.image(name)}` checks if the image is attached to that page and returns its URL.
 
 For single‑file pages (`posts/basketball.md`), `{=page.image(name)}` behaves like `site.image(name)` and resolves from `public/images/`.
+
+A name starting with `/` (for example `image: /logo.png` in a directory page) is a site image: it is looked up in `public/images/` first. If it is not there, it is taken as a path from the site root, so `/assets/cards/card.png` resolves to `public/assets/cards/card.png`. `site.image(name)` follows the same rule.
 
 Example structure:
 

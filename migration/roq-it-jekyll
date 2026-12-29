@@ -2,13 +2,53 @@
 
 set -ex
 
+# Refuse to run on anything that isn't an unconverted Jekyll site: the conversion starts by
+# deleting content/, data/, templates/, public/ and web/, and removes _config.yml and _layouts/
+# when it finishes, so a second run on an already-converted site would wipe the converted output.
+if [ "$1" = "--verify" ]; then
+    VERIFY_MODE=true
+    shift
+fi
+if [ -z "$1" ]; then
+    echo "Usage: roq-it-jekyll [--verify] <jekyll-project-dir>"
+    exit 1
+fi
+if [ ! -f "$1/_config.yml" ]; then
+    echo "ERROR: No _config.yml found in $1 — this is not a Jekyll site, or it has already been converted."
+    exit 1
+fi
+if [ ! -d "$1/_layouts" ]; then
+    echo "ERROR: No _layouts directory found in $1 — this is not a Jekyll site, or it has already been converted."
+    exit 1
+fi
+if [ -f "$1/config/application.properties" ]; then
+    echo "ERROR: $1/config/application.properties already exists — this site appears to have already been converted."
+    exit 1
+fi
+
 # Add .jbang/bin to PATH if jbang is not already available
 if ! command -v jbang >/dev/null 2>&1; then
     if [ -f "$HOME/.jbang/bin/jbang" ]; then
         export PATH="$HOME/.jbang/bin:$PATH"
     else
-        echo "jbang required. Install: curl -Ls https://sh.jbang.dev | bash -s -"
-        exit 1
+        # Auto-install in batch mode (CI/tests), prompt in interactive mode
+        if [ "${BATCH_MODE:-false}" = "true" ]; then
+            echo "Installing jbang..."
+            curl -Ls https://sh.jbang.dev | bash -s - app setup
+            export PATH="$HOME/.jbang/bin:$PATH"
+        else
+            echo "jbang is required but not installed."
+            read -p "Install jbang now? [Y/n] " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]] || [[ -z $REPLY ]]; then
+                curl -Ls https://sh.jbang.dev | bash -s - app setup
+                export PATH="$HOME/.jbang/bin:$PATH"
+                echo "jbang installed successfully!"
+            else
+                echo "Installation cancelled. Install manually: curl -Ls https://sh.jbang.dev | bash -s -"
+                exit 1
+            fi
+        fi
     fi
 fi
 
@@ -52,8 +92,39 @@ add_underscore_prefix() {
     fi
 }
 
+# Map a content-relative path to the URL path used by its collection.
+# Reads collection link patterns from application.properties to handle cases where
+# the URL prefix differs from the content directory name
+# (e.g., content/versions/ → /version/ when link=/version/:dir[1]/:name).
+# Falls back to the content path if no mapping is found.
+collection_url_path() {
+    local rel_path="$1"
+    local first_segment="${rel_path%%/*}"
+
+    local props_file="${project_dir}/config/application.properties"
+    if [ -f "$props_file" ]; then
+        # e.g. site.collections.versions.link=/version/:dir[1]/:name → /version/:dir[1]/:name
+        local link_pattern
+        link_pattern=$(grep "^site\\.collections\\.${first_segment}\\.link=" "$props_file" | head -1 | sed 's/^[^=]*=//')
+        if [ -n "$link_pattern" ]; then
+            # Extract first path segment: /version/:dir[1]/:name → version
+            local url_prefix
+            url_prefix=$(echo "$link_pattern" | sed 's|^/||' | cut -d'/' -f1)
+            if [ -n "$url_prefix" ] && [[ "$url_prefix" != :* ]] && [ "$url_prefix" != "$first_segment" ]; then
+                if [[ "$rel_path" == */* ]]; then
+                    echo "${url_prefix}/${rel_path#*/}"
+                else
+                    echo "${url_prefix}"
+                fi
+                return
+            fi
+        fi
+    fi
+    echo "$rel_path"
+}
+
 ## Build the converter
-mvn -f ${tools_dir}/pom.xml install -q
+mvn -f ${tools_dir}/pom.xml install -q -DskipTests
 
 ## Ensure a clean state in the starting project
 
@@ -61,26 +132,52 @@ mvn -f ${tools_dir}/pom.xml install -q
 rm -rf ${project_dir}/content/
 rm -rf ${project_dir}/data/
 rm -rf ${project_dir}/templates/
+rm -rf ${project_dir}/public/
+rm -rf ${project_dir}/web/
 
 rm -f ${project_dir}/application.properties
 
 # Replace /assets/css/ links with {#bundle /} tag using Java converter
 # Handles multiple CSS files, preserves non-assets CSS, fixes TBT regression
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.JekyllLayoutCommand" -Dexec.args="${project_dir}/_layouts/base.html"
+if [ -f "${project_dir}/_layouts/base.html" ]; then
+    mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.JekyllLayoutCommand" -Dexec.args="${project_dir}/_layouts/base.html"
+fi
 
 
 ## Generate Roq project skeleton via roq create
 mkdir -p ${tmp_dir}
 
+# Derive artifact ID from Jekyll config title/name
+# Extract title from _config.yml and convert to kebab-case for artifact ID
+if [ -f "${project_dir}/_config.yml" ]; then
+    # Try to get title or name from config
+    artifact_id=$(grep -E "^(title|name):" "${project_dir}/_config.yml" | head -1 | sed 's/^[^:]*: *//' | sed 's/["'\'']//g' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | sed 's/^-//; s/-$//')
+
+    # Fallback to directory name if no title found
+    if [ -z "$artifact_id" ]; then
+        artifact_id=$(basename "${project_dir}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g')
+    fi
+else
+    # No config file, use directory name
+    artifact_id=$(basename "${project_dir}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g')
+fi
+
+# add -website to the name, since otherwise the pom can end up with the name of the product, which is confusing and potentially conflict-causing
+artifact_id=${artifact_id}-website
+
 # Generate pom.xml via jbang + roq create in a temp directory
+# Use roq-create-$$ for temp dir (unique per process), but use artifact_id for the actual project name
 roq_tmp="${tmp_dir}/roq-create-$$"
 rm -rf ${roq_tmp}
 # Use local jar for 999-SNAPSHOT to avoid downloading from Maven Central
 if [ "${ROQ_VERSION}" = "999-SNAPSHOT" ] && [ -f "${tools_dir}/../roq-cli/target/quarkus-roq-cli-999-SNAPSHOT-runner.jar" ]; then
-    (cd ${tmp_dir} && jbang "${tools_dir}/../roq-cli/target/quarkus-roq-cli-999-SNAPSHOT-runner.jar" create "roq-create-$$" --no-code -x theme:base --roq-version ${ROQ_VERSION})
+    (cd ${tmp_dir} && jbang "${tools_dir}/../roq-cli/target/quarkus-roq-cli-999-SNAPSHOT-runner.jar" create "${artifact_id}" --no-code -x theme:base --roq-version ${ROQ_VERSION})
 else
-    (cd ${tmp_dir} && jbang roq@quarkiverse/quarkus-roq create "roq-create-$$" --no-code -x theme:base --roq-version ${ROQ_VERSION})
+    (cd ${tmp_dir} && jbang roq@quarkiverse/quarkus-roq create "${artifact_id}" --no-code -x theme:base --roq-version ${ROQ_VERSION})
 fi
+
+# Move the created project to our temp location and extract pom.xml
+mv "${tmp_dir}/${artifact_id}" ${roq_tmp}
 cp ${roq_tmp}/pom.xml ${project_dir}/pom.xml
 rm -rf ${roq_tmp}
 
@@ -103,6 +200,11 @@ rm -rf ${project_dir}/.jekyll-cache
 mkdir -p ${project_dir}/content
 mv ${project_dir}/*md ${project_dir}/content/
 mv ${project_dir}/*.adoc ${project_dir}/content/ 2>/dev/null || true
+
+# Move project files back to root (not site content)
+for f in README.md CONTRIBUTING.md CLAUDE.md LICENSE.md; do
+    [ -f "${project_dir}/content/$f" ] && mv "${project_dir}/content/$f" "${project_dir}/$f"
+done
 
 
 mkdir -p ${project_dir}/templates
@@ -140,10 +242,10 @@ if [ -d "${project_dir}/_sass" ]; then
     find ${project_dir}/_sass -type f | while read -r file; do
         add_underscore_prefix "$file"
     done
-fi
 
-## SCSS should live in the web folder
-mv ${project_dir}/_sass ${project_dir}/web
+    ## SCSS should live in the web folder
+    mv ${project_dir}/_sass ${project_dir}/web
+fi
 
 
 # Strip Jekyll frontmatter from SCSS files in assets/css before moving to web
@@ -151,9 +253,11 @@ if [ -d "${project_dir}/assets/css" ]; then
     find ${project_dir}/assets/css -type f \( -name "*.scss" -o -name "*.css" \) | while read -r file; do
         strip_frontmatter "$file"
     done
-fi
 
-mv ${project_dir}/assets/css/* ${project_dir}/web 2>/dev/null || true
+    # Ensure web directory exists before moving CSS files
+    mkdir -p ${project_dir}/web
+    mv ${project_dir}/assets/css/* ${project_dir}/web 2>/dev/null || true
+fi
 
 # Check for Liquid template syntax in CSS/SCSS files - these won't work in Roq
 # Jekyll processed CSS/SCSS through Liquid if they had frontmatter, but Roq doesn't.
@@ -175,6 +279,13 @@ fi
 ## Assets maps to public/assets in roq
 mkdir -p ${project_dir}/public
 mv ${project_dir}/assets ${project_dir}/public
+
+# Move well-known static files to public/ so they are still served at the site root
+for static_file in favicon.ico llms.txt robots.txt .well-known; do
+    if [ -e "${project_dir}/${static_file}" ]; then
+        mv "${project_dir}/${static_file}" ${project_dir}/public/
+    fi
+done
 
 # Move any remaining top-level directories to public/ (e.g., newsletter, downloads, archive).
 # These are typically static asset directories that Jekyll served directly.
@@ -231,7 +342,7 @@ done
 # (e.g. content(1) → content-1) during the build, but does not update
 # HTML references, so images 404 at runtime.
 # Fix: rename source files and update HTML references to match.
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.ParenthesisFileRenamerCommand" -Dexec.args="${project_dir}/public"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.ParenthesisFileRenamerCommand" -Dexec.args="${project_dir}/public"
 
 # Convert Jekyll XML templates (feed.xml, sitemap.xml) to Qute
 # Strip frontmatter, stage in _includes for the converter, serve from content/
@@ -243,11 +354,11 @@ for xml_file in feed.xml sitemap.xml; do
     fi
 done
 
-# Convert frontmatter (permalinks → aliases, pagination → paginate)
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.migration.jekyll.JekyllFrontMatterCommand" -Dexec.args="${project_dir}"
+# Convert frontmatter (permalinks → link, pagination → paginate, excerpt → description)
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.jekyll.JekyllFrontMatterCommand" -Dexec.args="${project_dir}"
 
 # Convert Jekyll config to Roq (creates config/application.properties, data/siteConfig.yml, and ConfigMapping classes)
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.JekyllConfigCommand" -Dexec.args="${project_dir}"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.JekyllConfigCommand" -Dexec.args="${project_dir}"
 rm -rf ${project_dir}/_config.yml
 
 # Read discovered ConfigMapping sections (written by JekyllConfigConverter)
@@ -256,30 +367,31 @@ if [ -f "${project_dir}/config/.migration-config-mappings" ]; then
     CONFIG_MAPPINGS="--config-mappings $(paste -sd, "${project_dir}/config/.migration-config-mappings")"
 fi
 
-# Add index pages for image directories so Roq serves them as attachments.
-# Without an index page, non-template files in content/ are orphaned and silently dropped.
-# This handles both top-level collections (guides/images) and nested ones (versions/3.33/guides/images).
-find ${project_dir}/content -type d -name 'images' | while read -r img_dir; do
-    if [ ! -f "${img_dir}/index.html" ]; then
-        # Extract the path relative to content/ (e.g., "guides" or "versions/3.33/guides")
-        rel_path=$(echo "${img_dir}" | sed "s|${project_dir}/content/||" | sed 's|/images$||')
-        printf '%s\n' '---' "link: /${rel_path}/images/" '---' '<html><body></body></html>' > "${img_dir}/index.html"
-    fi
-done
-
-# Same for javascript directories.
-find ${project_dir}/content -type d -name 'javascript' | while read -r js_dir; do
-    if [ ! -f "${js_dir}/index.html" ]; then
-        # Extract the path relative to content/ (e.g., "guides" or "versions/3.33/guides")
-        rel_path=$(echo "${js_dir}" | sed "s|${project_dir}/content/||" | sed 's|/javascript$||')
-        printf '%s\n' '---' "link: /${rel_path}/javascript/" '---' '<html><body></body></html>' > "${js_dir}/index.html"
-    fi
-done
+# Index pages for static asset directories are created after config conversion
+# (see "Add index pages for static asset directories" below) so that collection
+# link patterns from application.properties can be used to compute correct URLs.
 
 # Convert Liquid to Qute; this has the side effect of renaming directories to adjust the structure
 mkdir -p ${project_dir}/templates/partials
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.LiquidToQuteCommand" -Dexec.args="${project_dir}/_includes ${project_dir}/templates/partials --partials ${CONFIG_MAPPINGS}"
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.LiquidToQuteCommand" -Dexec.args="${project_dir}/_layouts ${project_dir}/templates/layouts ${CONFIG_MAPPINGS}"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.LiquidToQuteCommand" -Dexec.args="${project_dir}/_includes ${project_dir}/templates/partials --partials ${CONFIG_MAPPINGS}"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.LiquidToQuteCommand" -Dexec.args="${project_dir}/_layouts ${project_dir}/templates/layouts ${CONFIG_MAPPINGS}"
+
+# Fail loudly if any Liquid loop-control tag survived conversion. Qute has no
+# {% break %}/{% continue %}: the converter translates the known pre-loop {% break %}
+# guard, but any other occurrence would ship as a broken template. Mirror the SCSS
+# Liquid guard above and stop the migration so a human handles it.
+echo "Checking for unconverted Liquid loop-control tags in templates..."
+LEFTOVER_LOOP_TAGS=$(grep -rlE '\{%[[:space:]]*(break|continue)[[:space:]]*%\}' ${project_dir}/templates 2>/dev/null || true)
+if [ -n "$LEFTOVER_LOOP_TAGS" ]; then
+    echo "ERROR: Found unconverted Liquid {% break %}/{% continue %} in converted templates:"
+    echo "$LEFTOVER_LOOP_TAGS" | while read -r file; do
+        echo "  $file"
+        grep -nE '\{%[[:space:]]*(break|continue)[[:space:]]*%\}' "$file" | head -3 | sed 's/^/    /'
+    done
+    echo "Qute has no break/continue tag. Fix the source template (e.g. wrap the loop body in"
+    echo "{% if %}) or extend convertBreakContinue in LiquidToQuteConverter.java."
+    exit 1
+fi
 
 # Now delete the old includes and layouts
 rm -rf ${project_dir}/_includes
@@ -296,14 +408,18 @@ if [ -d "${project_dir}/_guides" ]; then
     fi
 fi
 
-# Add index.html to stylesheet directories so files are served as attachments
-# This runs after copying to handle all stylesheet dirs (guides and versions)
-find ${project_dir}/content -type d -name 'stylesheet' | while read -r css_dir; do
-    if [ ! -f "${css_dir}/index.html" ]; then
-        # Extract the path relative to content/ (e.g., "guides" or "versions/3.33/guides")
-        rel_path=$(echo "${css_dir}" | sed "s|${project_dir}/content/||" | sed 's|/stylesheet$||')
-        printf '%s\n' '---' "link: /${rel_path}/stylesheet/" '---' '<html><body></body></html>' > "${css_dir}/index.html"
-    fi
+# Add index pages for static asset directories so Roq serves their contents as attachments.
+# Without an index page, non-template files in content/ are orphaned and silently dropped.
+# Uses collection link patterns from application.properties to compute correct URLs — e.g.,
+# content/versions/ serves at /version/ when the collection link uses a different prefix.
+for dir_name in images javascript stylesheet assets; do
+    find ${project_dir}/content -type d -name "${dir_name}" | while read -r asset_dir; do
+        if [ ! -f "${asset_dir}/index.html" ]; then
+            rel_path=$(echo "${asset_dir}" | sed "s|${project_dir}/content/||" | sed "s|/${dir_name}\$||")
+            url_path=$(collection_url_path "${rel_path}")
+            printf '%s\n' '---' "link: /${url_path}/${dir_name}/" '---' '<html><body></body></html>' > "${asset_dir}/index.html"
+        fi
+    done
 done
 
 # Copy Jekyll filter extensions ONLY if they don't already exist
@@ -318,7 +434,7 @@ else
 fi
 
 # Convert Jekyll plugins (_plugins/*.rb) to Roq equivalents
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.JekyllPluginCommand" -Dexec.args="${project_dir}"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.JekyllPluginCommand" -Dexec.args="${project_dir}"
 
 # Convert AsciiDoc link: macros to xref: for cross-document references.
 #
@@ -342,7 +458,7 @@ mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.Jeky
 #
 # NOTE: This must run AFTER the Liquid converter, which moves _guides → content/guides
 # and _versions → content/versions as a side effect of the directory renaming.
-mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.migration.command.AsciiDocLinkToXrefCommand" -Dexec.args="${project_dir}/content"
+mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.command.AsciiDocLinkToXrefCommand" -Dexec.args="${project_dir}/content"
 
 # Make all extends optional
 # Use bash to run sed_inplace for each file since find -exec doesn't have access to functions
@@ -397,7 +513,7 @@ fi
 # This preserves redirects when the redirects/ directory is deleted.
 if [ -d "${project_dir}/content/redirects" ]; then
     echo "Merging redirect files into target files as aliases..."
-    mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkus.tools.migration.command.RedirectMergerCommand" -Dexec.args="${project_dir}"
+    mvn -f ${tools_dir}/pom.xml -q exec:java -Dexec.mainClass="io.quarkiverse.roq.migration.command.RedirectMergerCommand" -Dexec.args="${project_dir}"
 fi
 
 # Delete redirects/ directory if it's empty after merging.
@@ -425,5 +541,14 @@ else
     (
         cd ${project_dir}
         QUARKUS_ROQ_GENERATOR_BATCH=true mvn -B package quarkus:run -DskipTests 2>&1
-    ) || echo "WARNING: SSG build failed (may need a profile to exclude conflicting pages)"
+    ) || {
+        # The batch build fails on the first page that doesn't render, so this catches
+        # template errors that dev mode only shows when a page is visited.
+        # Pass --verify (or set VERIFY_MODE=true) to make that fatal instead of a warning.
+        if [ "${VERIFY_MODE:-false}" = "true" ]; then
+            echo "ERROR: SSG build failed"
+            exit 1
+        fi
+        echo "WARNING: SSG build failed (may need a profile to exclude conflicting pages)"
+    }
 fi
